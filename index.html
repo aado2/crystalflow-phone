@@ -49,18 +49,50 @@ input[type=search],select{width:100%;min-height:48px;border:1.5px solid var(--li
 .empty{text-align:center;padding:36px 12px}
 .empty .ic{font-size:54px}
 footer{text-align:center;color:var(--muted);font-size:12px;margin-top:22px}
+
+#ed{position:fixed;inset:0;background:#0d0f14;color:#fff;z-index:50;display:none;flex-direction:column;user-select:none;-webkit-user-select:none}
+#ed.on{display:flex}
+#ed .top{display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top) + 8px) 10px 8px}
+#ed .top b{flex:1;text-align:center;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ed button{min-height:46px;border:0;border-radius:12px;background:#2a3147;color:#fff;font-size:16px;font-weight:600;padding:0 14px}
+#ed button.ok{background:var(--blue)}
+#ed button.on{background:var(--blue)}
+#ed button:disabled{opacity:.35}
+#ed .stage{flex:1;position:relative;min-height:0;overflow:hidden}
+#ed canvas{position:absolute;touch-action:none}
+#ed .bar{padding:8px 10px calc(env(safe-area-inset-bottom) + 10px);background:#161a26}
+#ed .tools{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+#ed .tools::-webkit-scrollbar{display:none}
+#ed .tools button{flex:none;min-width:48px;padding:0 11px}
+#ed .panel{min-height:56px;display:flex;align-items:center;gap:8px;padding:10px 2px 4px;flex-wrap:wrap}
+#ed .panel label{font-size:13px;color:#9aa3bd;width:68px}
+#ed .panel input[type=range]{flex:1;min-width:120px;height:32px}
+#ed .sw{width:36px;height:36px;border-radius:50%;border:3px solid #ffffff55;padding:0;min-height:0}
+#ed .sw.on{border-color:#fff;background:inherit}
 </style>
 </head>
 <body>
 <header><button id="back" hidden aria-label="Voltar">←</button><h1 id="ttl">CrystalFlow Foto</h1><button id="hsend" hidden></button></header>
 <main id="app"></main>
+<div id="ed" aria-label="Editor de foto">
+  <div class="top"><button id="edcancel">✕ Descartar</button><b id="edtitle">Editar foto</b><button id="edsave" class="ok">✓ Salvar</button></div>
+  <div class="stage" id="edstage"><canvas id="edv"></canvas><canvas id="edo"></canvas></div>
+  <div class="bar">
+    <div class="tools">
+      <button id="edrl" aria-label="Girar à esquerda">↺</button><button id="edrr" aria-label="Girar à direita">↻</button>
+      <button id="edtcrop">✂ Cortar</button><button id="edtadj">☀ Ajustes</button><button id="edtdraw">✏ Desenhar</button>
+      <button id="edundo">↩ Desfazer</button><button id="edreset">⟲ Original</button>
+    </div>
+    <div class="panel" id="edpanel"></div>
+  </div>
+</div>
 <div id="toast"></div>
 <input type="file" id="fcam" accept="image/*" capture="environment" hidden>
 <input type="file" id="fgal" accept="image/*" multiple hidden>
 <input type="file" id="fpack" hidden>
 <script>
 'use strict';
-const VERSION='1.0';
+const VERSION='1.1';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -150,28 +182,153 @@ async function loadPack(file){
 }
 
 // ---------------------------------------------------------------------------------------------- photos
-async function processImage(file){
+const jpg=(c,q)=>new Promise(r=>c.toBlob(r,'image/jpeg',q));
+async function loadCanvas(file){                                // the photo as a canvas, at most maxSide() on its long side (4096 for "original")
   const u=URL.createObjectURL(file);                            // an <img> applies the EXIF rotation of the camera by itself
-  const bmp=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(new Error('imagem inválida'));i.src=u});
-  const W=bmp.naturalWidth,H=bmp.naturalHeight,orig=maxSide()===0,k=orig?1:Math.min(1,maxSide()/Math.max(W,H)),w=Math.round(W*k),h=Math.round(H*k);
-  const draw=(cw,ch)=>{const c=document.createElement('canvas');c.width=cw;c.height=ch;c.getContext('2d').drawImage(bmp,0,0,cw,ch);return c};
-  const jpg=(c,q)=>new Promise(r=>c.toBlob(r,'image/jpeg',q));
-  const blob=orig&&/jpe?g/i.test(file.type)?file:await jpg(draw(w,h),.85);
-  const t=Math.min(1,240/Math.max(w,h)),thumb=await jpg(draw(Math.round(w*t),Math.round(h*t)),.7);
-  URL.revokeObjectURL(u);
-  return {blob,thumb,w,h};
+  try{
+    const img=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(new Error('imagem inválida'));i.src=u});
+    const W=img.naturalWidth,H=img.naturalHeight,lim=maxSide()||4096,k=Math.min(1,lim/Math.max(W,H)),c=document.createElement('canvas');
+    c.width=Math.round(W*k);c.height=Math.round(H*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c;
+  }finally{URL.revokeObjectURL(u)}
 }
+async function encode(c,file){                                  // canvas -> {blob, thumb, w, h}; an untouched original JPEG is kept byte for byte
+  const w=c.width,h=c.height,t=Math.min(1,240/Math.max(w,h)),tc=document.createElement('canvas');
+  tc.width=Math.round(w*t);tc.height=Math.round(h*t);tc.getContext('2d').drawImage(c,0,0,tc.width,tc.height);
+  const keep=file&&maxSide()===0&&/jpe?g/i.test(file.type);
+  return {blob:keep?file:await jpg(c,.85),thumb:await jpg(tc,.7),w,h};
+}
+async function processImage(file){return encode(await loadCanvas(file),file)}
+const editOn=()=>localStorage.getItem('cf_edit')!=='0';
 async function addPhotos(files,cid){
-  const c=findCond(cid);if(!c)return;let n=0;
-  for(const f of files){
+  const c=findCond(cid);if(!c)return;let n=0,skipped=0;
+  for(let i=0;i<files.length;i++){
+    const f=files[i];
     try{
-      const r=await processImage(f),id=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random().toString(16).slice(2)).replace(/-/g,'');
+      let r;
+      if(editOn()){
+        const out=await editImage(await loadCanvas(f),files.length>1?`${c.title} · foto ${i+1} de ${files.length}`:c.title);
+        if(!out){skipped++;continue}
+        r=await encode(out.canvas,out.changed?null:f);
+      }else r=await processImage(f);
+      const id=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random().toString(16).slice(2)).replace(/-/g,'');
       await photoPut({id,pid:c.pid,cid,blob:r.blob,thumb:r.thumb,taken:localIso(new Date(f.lastModified||Date.now())),name:id+'.jpg',sent:0});n++;
     }catch(e){toast('Não consegui ler a foto: '+(e.message||e),true)}
   }
   PHOTOS=(await photosAll()).sort((a,b)=>a.taken<b.taken?-1:1);
   if(n)toast(n===1?'Foto salva nesta condição.':n+' fotos salvas nesta condição.');
+  else if(skipped)toast('Foto descartada.');
   render();
+}
+async function editPhoto(id){                                   // edit a photo that is already saved (only while it is waiting to be sent)
+  const p=PHOTOS.find(x=>x.id===id);if(!p)return;
+  if(p.sent){toast('Esta foto já foi enviada: não dá para editar.',true);return}
+  try{
+    const out=await editImage(await loadCanvas(p.blob),(findCond(p.cid)||{}).title||'Editar foto');
+    if(!out||!out.changed)return;
+    const r=await encode(out.canvas,null);p.blob=r.blob;p.thumb=r.thumb;await photoPut(p);toast('Foto atualizada.');render();
+  }catch(e){toast('Não consegui editar: '+(e.message||e),true)}
+}
+
+// ---------------------------------------------------------------------------------------------- photo editor (rotate, crop, brightness / contrast, pen)
+const ED={on:false,W:null,orig:null,undo:[],tool:'',bright:0,contrast:0,color:'#ff3b30',size:6,crop:null,drag:null,dirty:false,done:null,vw:0,vh:0};
+const edCopy=c=>{const n=document.createElement('canvas');n.width=c.width;n.height=c.height;n.getContext('2d').drawImage(c,0,0);return n};
+function editImage(canvas,title){                               // -> Promise<{canvas, changed}|null>   (null = discarded)
+  return new Promise(res=>{
+    Object.assign(ED,{on:true,W:canvas,orig:edCopy(canvas),undo:[],tool:'',bright:0,contrast:0,crop:null,drag:null,dirty:false,done:res});
+    $('#edtitle').textContent=title||'Editar foto';$('#ed').classList.add('on');history.pushState({ed:1},'');edLayout();edPanel();
+  });
+}
+function edClose(result){
+  if(!ED.on)return;ED.on=false;$('#ed').classList.remove('on');const d=ED.done;ED.done=null;ED.W=ED.orig=null;ED.undo=[];
+  if(history.state&&history.state.ed)history.back();d&&d(result);
+}
+function edFinal(){                                             // the picture with brightness / contrast applied
+  if(!ED.bright&&!ED.contrast)return ED.W;
+  const c=document.createElement('canvas');c.width=ED.W.width;c.height=ED.W.height;const g=c.getContext('2d');
+  g.filter=`brightness(${1+ED.bright/100}) contrast(${1+ED.contrast/100})`;g.drawImage(ED.W,0,0);g.filter='none';return c;
+}
+function edLayout(){                                            // fit the picture in the stage
+  const st=$('#edstage'),sw=st.clientWidth,sh=st.clientHeight,W=ED.W;if(!W||!sw)return;
+  const k=Math.min(sw/W.width,sh/W.height),vw=Math.floor(W.width*k),vh=Math.floor(W.height*k),dpr=Math.min(2,devicePixelRatio||1);
+  ED.vw=vw;ED.vh=vh;
+  for(const id of ['edv','edo']){const c=$('#'+id);c.width=Math.round(vw*dpr);c.height=Math.round(vh*dpr);c.style.width=vw+'px';c.style.height=vh+'px';c.style.left=Math.round((sw-vw)/2)+'px';c.style.top=Math.round((sh-vh)/2)+'px'}
+  edRender();
+}
+function edRender(){
+  if(!ED.W)return;                                              // the editor was closed (a late animation frame)
+  const v=$('#edv'),g=v.getContext('2d');g.clearRect(0,0,v.width,v.height);
+  g.filter=`brightness(${1+ED.bright/100}) contrast(${1+ED.contrast/100})`;g.drawImage(ED.W,0,0,v.width,v.height);g.filter='none';
+  const o=$('#edo'),h=o.getContext('2d');h.clearRect(0,0,o.width,o.height);
+  if(ED.tool==='crop'&&ED.crop){
+    const k=v.width/ED.W.width,r=ED.crop,x=r.x*k,y=r.y*k,w=r.w*k,hh=r.h*k;
+    h.fillStyle='rgba(0,0,0,.55)';h.fillRect(0,0,o.width,y);h.fillRect(0,y+hh,o.width,o.height-y-hh);h.fillRect(0,y,x,hh);h.fillRect(x+w,y,o.width-x-w,hh);
+    h.strokeStyle='#fff';h.lineWidth=2;h.strokeRect(x,y,w,hh);h.fillStyle='#fff';const s=Math.max(10,o.width/40);
+    for(const [cx,cy] of [[x,y],[x+w,y],[x,y+hh],[x+w,y+hh]])h.fillRect(cx-s/2,cy-s/2,s,s);
+  }
+}
+function edPush(){ED.undo.push(edCopy(ED.W));if(ED.undo.length>8)ED.undo.shift();ED.dirty=true;$('#edundo').disabled=false}
+function edRotate(dir){
+  edPush();const W=ED.W,c=document.createElement('canvas');c.width=W.height;c.height=W.width;const g=c.getContext('2d');
+  g.translate(c.width/2,c.height/2);g.rotate(dir*Math.PI/2);g.drawImage(W,-W.width/2,-W.height/2);ED.W=c;ED.crop=null;if(ED.tool==='crop')edCropStart();edLayout();
+}
+function edCropStart(){const W=ED.W,m=Math.round(Math.min(W.width,W.height)*.06);ED.crop={x:m,y:m,w:W.width-2*m,h:W.height-2*m}}
+function edCropApply(){
+  const r=ED.crop;if(!r)return;edPush();const c=document.createElement('canvas');c.width=Math.round(r.w);c.height=Math.round(r.h);
+  c.getContext('2d').drawImage(ED.W,Math.round(r.x),Math.round(r.y),c.width,c.height,0,0,c.width,c.height);ED.W=c;ED.crop=null;ED.tool='';edLayout();edPanel();
+}
+function edUndo(){const u=ED.undo.pop();if(!u)return;ED.W=u;ED.crop=null;if(ED.tool==='crop')edCropStart();$('#edundo').disabled=!ED.undo.length;edLayout()}
+function edReset(){if(!ED.dirty&&!ED.bright&&!ED.contrast)return;ED.W=edCopy(ED.orig);ED.undo=[];ED.bright=ED.contrast=0;ED.dirty=false;ED.crop=null;ED.tool='';$('#edundo').disabled=true;edLayout();edPanel()}
+function edTool(t){ED.tool=ED.tool===t?'':t;ED.crop=null;if(ED.tool==='crop')edCropStart();edPanel();edRender()}
+function edPanel(){
+  const p=$('#edpanel');
+  for(const [id,t] of [['edtcrop','crop'],['edtadj','adj'],['edtdraw','draw']])$('#'+id).classList.toggle('on',ED.tool===t);
+  $('#edundo').disabled=!ED.undo.length;
+  if(ED.tool==='crop')p.innerHTML='<span style="flex:1;font-size:14px;color:#9aa3bd">Arraste os cantos (ou o meio) do quadro.</span><button id="edapply" class="ok">Aplicar corte</button>';
+  else if(ED.tool==='adj')p.innerHTML=`<label>Brilho</label><input type="range" id="edb" min="-50" max="50" value="${ED.bright}"><label>Contraste</label><input type="range" id="edc" min="-50" max="50" value="${ED.contrast}">`;
+  else if(ED.tool==='draw')p.innerHTML=['#ff3b30','#ffd60a','#ffffff','#000000','#30d5ff'].map(c=>`<button class="sw${c===ED.color?' on':''}" data-c="${c}" style="background:${c}" aria-label="Cor"></button>`).join('')+[3,6,12].map(z=>`<button class="sz${z===ED.size?' on':''}" data-z="${z}">${z===3?'Fino':z===6?'Médio':'Grosso'}</button>`).join('');
+  else p.innerHTML='<span style="font-size:14px;color:#9aa3bd">Escolha uma ferramenta, ou toque em Salvar.</span>';
+  const ap=$('#edapply');if(ap)ap.onclick=edCropApply;
+  const b=$('#edb'),c=$('#edc');if(b){b.oninput=()=>{ED.bright=+b.value;ED.dirty=true;edRender()};c.oninput=()=>{ED.contrast=+c.value;ED.dirty=true;edRender()}}
+  p.querySelectorAll('.sw').forEach(x=>x.onclick=()=>{ED.color=x.dataset.c;edPanel()});
+  p.querySelectorAll('.sz').forEach(x=>x.onclick=()=>{ED.size=+x.dataset.z;edPanel()});
+}
+// stroke on the picture itself (coordinates of the picture, not of the screen)
+function edStroke(points){
+  const g=ED.W.getContext('2d');g.lineCap='round';g.lineJoin='round';g.strokeStyle=ED.color;g.fillStyle=ED.color;g.lineWidth=ED.size*ED.W.width/700;
+  if(points.length===1){g.beginPath();g.arc(points[0].x,points[0].y,g.lineWidth/2,0,7);g.fill();return}
+  g.beginPath();g.moveTo(points[0].x,points[0].y);for(const q of points.slice(1))g.lineTo(q.x,q.y);g.stroke();
+}
+function edPos(e){const r=$('#edv').getBoundingClientRect();return {x:(e.clientX-r.left)/r.width*ED.W.width,y:(e.clientY-r.top)/r.height*ED.W.height}}
+const edCap=e=>{try{$('#edo').setPointerCapture(e.pointerId)}catch(x){}};
+function edDown(e){
+  if(!ED.on)return;const p=edPos(e);
+  if(ED.tool==='draw'){edPush();ED.drag={mode:'pen',pts:[p],id:e.pointerId};edStroke([p]);edRender();edCap(e)}
+  else if(ED.tool==='crop'&&ED.crop){
+    const r=ED.crop,k=ED.W.width/ED.vw,hit=34*k,near=(x,y)=>Math.abs(p.x-x)<hit&&Math.abs(p.y-y)<hit;let mode='';
+    if(near(r.x,r.y))mode='nw';else if(near(r.x+r.w,r.y))mode='ne';else if(near(r.x,r.y+r.h))mode='sw';else if(near(r.x+r.w,r.y+r.h))mode='se';
+    else if(p.x>r.x&&p.x<r.x+r.w&&p.y>r.y&&p.y<r.y+r.h)mode='move';
+    if(mode){ED.drag={mode,p0:p,r0:{...r},id:e.pointerId};edCap(e)}
+  }
+}
+function edMove(e){
+  const d=ED.drag;if(!d||d.id!==e.pointerId)return;const p=edPos(e),W=ED.W;
+  if(d.mode==='pen'){const last=d.pts[d.pts.length-1];if(Math.hypot(p.x-last.x,p.y-last.y)<2)return;edStroke([last,p]);d.pts.push(p);if(!edMove.raf)edMove.raf=requestAnimationFrame(()=>{edMove.raf=0;edRender()});return}
+  const r0=d.r0,dx=p.x-d.p0.x,dy=p.y-d.p0.y,min=40,r=ED.crop;let x1=r0.x,y1=r0.y,x2=r0.x+r0.w,y2=r0.y+r0.h;
+  if(d.mode==='move'){const w=r0.w,h=r0.h;x1=Math.min(Math.max(0,r0.x+dx),W.width-w);y1=Math.min(Math.max(0,r0.y+dy),W.height-h);x2=x1+w;y2=y1+h}
+  else{if(d.mode.includes('w'))x1=Math.min(Math.max(0,r0.x+dx),x2-min);if(d.mode.includes('e'))x2=Math.max(Math.min(W.width,x2+dx),x1+min);
+    if(d.mode.includes('n'))y1=Math.min(Math.max(0,r0.y+dy),y2-min);if(d.mode.includes('s'))y2=Math.max(Math.min(W.height,y2+dy),y1+min)}
+  r.x=x1;r.y=y1;r.w=x2-x1;r.h=y2-y1;edRender();
+}
+function edUp(e){if(ED.drag&&ED.drag.id===e.pointerId)ED.drag=null}
+function edWire(){
+  const o=$('#edo');o.addEventListener('pointerdown',edDown);o.addEventListener('pointermove',edMove);o.addEventListener('pointerup',edUp);o.addEventListener('pointercancel',edUp);
+  $('#edrl').onclick=()=>edRotate(-1);$('#edrr').onclick=()=>edRotate(1);
+  $('#edtcrop').onclick=()=>edTool('crop');$('#edtadj').onclick=()=>edTool('adj');$('#edtdraw').onclick=()=>edTool('draw');
+  $('#edundo').onclick=edUndo;$('#edreset').onclick=edReset;
+  $('#edsave').onclick=()=>{if(ED.tool==='crop'&&ED.crop&&confirm('Aplicar o corte antes de salvar?'))edCropApply();edClose({canvas:edFinal(),changed:ED.dirty||!!ED.bright||!!ED.contrast})};
+  $('#edcancel').onclick=()=>{if(ED.dirty&&!confirm('Descartar as alterações e esta foto?'))return;edClose(null)};
+  addEventListener('resize',()=>{if(ED.on)edLayout()});
+  addEventListener('popstate',()=>{if(!ED.on)return;if(ED.dirty&&!confirm('Descartar as alterações e esta foto?')){history.pushState({ed:1},'');return}edClose(null)});
 }
 async function delPhoto(id){
   const p=PHOTOS.find(x=>x.id===id);if(!p)return;
@@ -253,9 +410,11 @@ function viewCond(app,cid){
     <button class="btn" id="bcam">📷 Abrir câmera</button>
     <div class="row" style="margin-top:10px"><button class="btn sec" id="bgal">🖼 Galeria</button></div>
     <div class="group">Fotos tiradas aqui (${mine.length})</div>
-    ${mine.length?`<div class="photos">${mine.map(p=>`<div class="ph"><img src="${url(p.thumb)}" alt=""><span class="st${p.sent?' ok':''}">${p.sent?'enviada':'pendente'}</span><button class="x" data-d="${esc(p.id)}" aria-label="Apagar">✕</button></div>`).join('')}</div>`:'<p class="muted">Nenhuma foto ainda. Toque em “Abrir câmera”.</p>'}`;
+    ${mine.some(p=>!p.sent)?'<p class="muted" style="margin:8px 2px 0">Toque numa foto pendente para editá-la.</p>':''}
+    ${mine.length?`<div class="photos">${mine.map(p=>`<div class="ph"><img src="${url(p.thumb)}" alt="" data-id="${esc(p.id)}"><span class="st${p.sent?' ok':''}">${p.sent?'enviada':'pendente'}</span><button class="x" data-d="${esc(p.id)}" aria-label="Apagar">✕</button></div>`).join('')}</div>`:'<p class="muted">Nenhuma foto ainda. Toque em “Abrir câmera”.</p>'}`;
   $('#bcam').onclick=()=>$('#fcam').click();$('#bgal').onclick=()=>$('#fgal').click();
   app.querySelectorAll('.x').forEach(b=>b.onclick=()=>delPhoto(b.dataset.d));
+  app.querySelectorAll('.ph img').forEach(im=>im.onclick=()=>editPhoto(im.dataset.id));
 }
 function viewSend(app){
   setTitle('Enviar fotos',true);const p=pending(),s=sent(),mb=p.reduce((a,x)=>a+x.blob.size,0)/1048576;
@@ -266,10 +425,12 @@ function viewSend(app){
     <p class="muted">No menu, escolha <b>OneDrive</b> e a pasta <b>CrystalFlow/inbox</b>. Depois, no PC: CrystalFlow → 📱 Phone → “Import photos from phone”.</p>
     <div class="row"><button class="btn sec" id="bsave" ${p.length?'':'disabled'}>💾 Só salvar o arquivo</button></div>
     <div class="group">Ajustes</div>
-    <label class="muted">Tamanho das fotos</label>
+    <label class="muted"><input type="checkbox" id="sedit"> Abrir o editor depois de cada foto (girar, cortar, brilho, caneta)</label>
+    <label class="muted" style="display:block;margin-top:12px">Tamanho das fotos</label>
     <select id="sside"><option value="2048">2048 px (recomendado)</option><option value="3000">3000 px</option><option value="0">Original (arquivos maiores)</option></select>
     ${s.length?`<div class="row" style="margin-top:14px"><button class="btn danger" id="bclr">🗑 Apagar ${s.length} foto(s) já enviadas</button></div>`:''}
     <footer>As fotos enviadas ficam guardadas aqui por 30 dias, para você poder reenviar.</footer>`;
+  $('#sedit').checked=editOn();$('#sedit').onchange=e=>localStorage.setItem('cf_edit',e.target.checked?'1':'0');
   $('#sside').value=String(maxSide());$('#sside').onchange=e=>localStorage.setItem('cf_side',e.target.value);
   $('#bsend').onclick=sendPhotos;$('#bsave').onclick=saveOnly;const bc=$('#bclr');if(bc)bc.onclick=clearSent;
 }
@@ -280,9 +441,14 @@ addEventListener('hashchange',render);
 $('#fcam').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)addPhotos(f,CUR.cid)};
 $('#fgal').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)addPhotos(f,CUR.cid)};
 $('#fpack').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)loadPack(f)};
-if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
-window.CF={readZip,makeZip,crc32,processImage,buildPhotosZip,loadPack,addPhotos,state:()=>({PACK,PHOTOS})};
-boot();
+edWire();
+if('serviceWorker' in navigator){
+  const had=!!navigator.serviceWorker.controller;                  // a new version took over: reload, unless a photo is being edited
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!ED.on)location.reload()});
+  addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+}
+const BOOT=boot();
+window.CF={booted:BOOT,readZip,makeZip,crc32,processImage,buildPhotosZip,loadPack,addPhotos,editImage,ED,edRotate,edCropStart,edCropApply,edStroke,edFinal,edClose,edUndo,edReset,edTool,edRender,state:()=>({PACK,PHOTOS})};
 </script>
 </body>
 </html>

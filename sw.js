@@ -1,6 +1,6 @@
 // CrystalFlow Foto - service worker: the app opens and works without a network.
 // Increase CACHE when the files change, so phones that already installed it get the new version.
-const CACHE = 'crystalflow-foto-v1';
+const CACHE = 'crystalflow-foto-v2';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
